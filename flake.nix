@@ -65,6 +65,27 @@
       ];
 
       libPath = lib.makeLibraryPath runtimeLibs;
+
+      # `nix run . [-- RetroRewind]` without entering the shell first. It only carries the
+      # runtime environment; the launch itself stays in nix/play.sh, because dist/ and the
+      # recorded Retro Rewind pack live in the checkout, not in the store.
+      launcher = pkgs.writeShellApplication {
+        name = "wiicompiled";
+        runtimeInputs = buildTools ++ runtimeLibs;
+        text = ''
+          export LD_LIBRARY_PATH="${libPath}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          if [ -d /run/opengl-driver/share/vulkan/icd.d ]; then
+            icd_files=$(find /run/opengl-driver/share/vulkan/icd.d -maxdepth 1 -name '*.json' | sort | paste -sd: -)
+            export VK_ICD_FILENAMES="$icd_files"
+          fi
+          play="$PWD/nix/play.sh"
+          if [ ! -x "$play" ]; then
+            echo "wiicompiled: run this from your WiiCompiled checkout (no nix/play.sh in $PWD)" >&2
+            exit 1
+          fi
+          exec "$play" "$@"
+        '';
+      };
     in
     {
       devShells.${system}.default = pkgs.mkShell {
@@ -87,7 +108,23 @@
           echo "WiiCompiled: ./nix/extract-disc.sh <disc image>   # once"
           echo "             ./nix/build.sh [--profile retro-rewind ...]"
           echo "             ./nix/play.sh [RetroRewind]"
+          echo "             nix run . -- RetroRewind            # same, without the shell"
         '';
+      };
+
+      packages.${system}.default = launcher;
+
+      apps.${system} = {
+        default = {
+          type = "app";
+          program = "${launcher}/bin/wiicompiled";
+          meta.description = "Launch a product built into ./dist (pass RetroRewind for the mod)";
+        };
+        play = {
+          type = "app";
+          program = "${launcher}/bin/wiicompiled";
+          meta.description = "Launch a product built into ./dist (pass RetroRewind for the mod)";
+        };
       };
     };
 }

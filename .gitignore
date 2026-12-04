@@ -76,3 +76,6 @@ output.txt
 
 # Operating System
 .DS_Store
+
+# nix build output symlink
+/result

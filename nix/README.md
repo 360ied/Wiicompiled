@@ -13,6 +13,9 @@ nix develop                        # clang 20, cmake, ninja, dotnet 8, pkg-confi
     --retro-rewind-package-dir ~/.local/share/dolphin-emu/Load/Riivolution/WheelWizard/RetroRewind6 \
     --retro-wfc-offline-dir "$PWD/PulsarPacks/retro-wfc"      # -> dist/RetroRewind
 ./nix/play.sh                      # or: ./nix/play.sh RetroRewind
+
+nix run .                          # same launch, without entering the shell first
+nix run . -- RetroRewind
 ```
 
 Your own clean PAL (`RMCP01`), NTSC-U (`RMCE01`) or NTSC-J (`RMCJ01`) disc image is
