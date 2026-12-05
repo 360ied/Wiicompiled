@@ -47,6 +47,6 @@ first build. Everything else aurora needs is fetched or built as static librarie
 ## Input
 
 Dolphin's input configuration is not read. Press **F10** in game: pick a device per port (a
-gamepad or the keyboard) and bind the 12 buttons and 10 axes. The keyboard device stores one
-key per control in `~/.local/share/WiiCompiled/keyboard_bindings.dat`; the overlay also has
+gamepad or the keyboard) and bind the 12 buttons and 10 axes. The keyboard device stores up to
+two keys per control (either one works) in `~/.local/share/WiiCompiled/keyboard_bindings.dat`; the overlay also has
 *Advanced: Dolphin expressions* if you want Dolphin-style expressions on top.

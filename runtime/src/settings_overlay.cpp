@@ -459,7 +459,8 @@ struct RebindState {
     RebindKind kind{};
     uint32_t port = 0;
     uint16_t target = 0;
-    bool secondary = false;
+    // Binding slot being captured; 0 is the primary. Controllers have one alternate (slot 1).
+    uint32_t slot = 0;
     SDL_JoystickID instance = 0;
     Clock::time_point deadline{};
     std::string label;
@@ -469,14 +470,14 @@ struct RebindState {
     std::array<bool, SDL_GAMEPAD_AXIS_COUNT> axesReady{};
 } g_rebind;
 
-void BeginRebind(RebindKind kind, uint16_t target, const char* label, bool secondary = false) {
+void BeginRebind(RebindKind kind, uint16_t target, const char* label, uint32_t slot = 0) {
     g_rebind = {};
     g_rebind.active = true;
     g_rebind.openPopup = true;
     g_rebind.kind = kind;
     g_rebind.port = static_cast<uint32_t>(g_controllerPort);
     g_rebind.target = target;
-    g_rebind.secondary = secondary;
+    g_rebind.slot = slot;
     g_rebind.label = label;
     g_rebind.deadline = Clock::now() + std::chrono::seconds(10);
     int count = 0;
@@ -504,7 +505,7 @@ void CompleteRebind(uint32_t value) {
             g_rebind.active = false;
             return;
         }
-        if (capture.secondary) PADSetAltButtonMapping(capture.port, {value, capture.target});
+        if (capture.slot != 0) PADSetAltButtonMapping(capture.port, {value, capture.target});
         else PADSetButtonMapping(capture.port, {value, capture.target});
         uint32_t count = 0, altCount = 0;
         auto* primary = PADGetButtonMappings(capture.port, &count);
@@ -525,9 +526,9 @@ void CompleteRebind(uint32_t value) {
         g_rebind.active = false;
         return;
     } else if (capture.kind == RebindKind::KeyboardButton) {
-        PADSetKeyButtonBinding(capture.port, {static_cast<int32_t>(value), capture.target});
+        PADSetKeyButtonBindingSlot(capture.port, capture.slot, {static_cast<int32_t>(value), capture.target});
     } else {
-        PADSetKeyAxisBinding(capture.port, {static_cast<int32_t>(value), capture.target, 1});
+        PADSetKeyAxisBindingSlot(capture.port, capture.slot, {static_cast<int32_t>(value), capture.target, 1});
     }
     PADSerializeMappings();
     g_rebind.active = false;
@@ -603,6 +604,10 @@ void DrawKeyBinding(const char* label, int scancode, RebindKind kind, uint16_t t
 
 }
 
+// Keyboard rows (buttons, then axes) whose extra-key button shows before a key is bound to it.
+std::array<bool, PAD_BUTTON_COUNT + PAD_AXIS_COUNT> g_keyRowExpanded{};
+int g_keyRowExpandedPort = -1;
+
 void ApplyKeyboardPreset(uint32_t port) {
     const std::array<int, PAD_BUTTON_COUNT> keys = {
         PAD_KEY_MOUSE_LEFT, SDL_SCANCODE_SPACE, SDL_SCANCODE_E, SDL_SCANCODE_Q,
@@ -620,6 +625,14 @@ void ApplyKeyboardPreset(uint32_t port) {
     auto* mappings = PADGetKeyAxisBindings(port, &axisCount);
     for (uint32_t i = 0; i < axisCount; ++i)
         PADSetKeyAxisBinding(port, {axes[i], mappings[i].padAxis, 1});
+    // The preset is one key per control; drop any extra keys.
+    for (uint32_t slot = 1; slot < PAD_KEY_BINDING_SLOTS; ++slot) {
+        for (const auto& button : kControllerButtons)
+            PADSetKeyButtonBindingSlot(port, slot, {PAD_KEY_INVALID, button.padButton});
+        for (uint32_t i = 0; i < axisCount; ++i)
+            PADSetKeyAxisBindingSlot(port, slot, {PAD_KEY_INVALID, mappings[i].padAxis, 1});
+    }
+    g_keyRowExpanded.fill(false);
     PADSerializeMappings();
 }
 
@@ -628,16 +641,56 @@ bool KeyboardActive(uint32_t port) {
     return PADGetKeyButtonBindings(port, &count) != nullptr;
 }
 
+bool AnyKeyBound(uint32_t port) {
+    for (uint32_t slot = 0; slot < PAD_KEY_BINDING_SLOTS; ++slot) {
+        uint32_t count = 0, axisCount = 0;
+        const auto* buttons = PADGetKeyButtonBindingsSlot(port, slot, &count);
+        const auto* axes = PADGetKeyAxisBindingsSlot(port, slot, &axisCount);
+        const auto bound = [](const auto& binding) { return binding.scancode != PAD_KEY_INVALID; };
+        if ((buttons != nullptr && std::any_of(buttons, buttons + count, bound)) ||
+            (axes != nullptr && std::any_of(axes, axes + axisCount, bound)))
+            return true;
+    }
+    return false;
+}
+
 void SetKeyboardActive(uint32_t port, bool active) {
     if (KeyboardActive(port) == active) return;
     PADSetKeyboardActive(port, active);
     PADSerializeMappings();
-    uint32_t count = 0;
-    auto* buttons = PADGetKeyButtonBindings(port, &count);
-    if (active && buttons != nullptr && std::all_of(buttons, buttons + count, [](const auto& binding) {
-            return binding.scancode == PAD_KEY_INVALID;
-        })) {
+    if (active && KeyboardActive(port) && !AnyKeyBound(port)) {
         ApplyKeyboardPreset(port);
+    }
+}
+
+// One keyboard control: label, primary key, then "+" or "or <extra key>" like the gamepad rows.
+void DrawKeyBindingRow(const std::string& label, RebindKind kind, uint16_t target,
+                       const std::array<int32_t, PAD_KEY_BINDING_SLOTS>& scancodes, bool& expanded,
+                       float bindingX, float bindingWidth) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label.c_str());
+    ImGui::SameLine(bindingX);
+    for (uint32_t slot = 0; slot < PAD_KEY_BINDING_SLOTS; ++slot) {
+        const bool bound = scancodes[slot] != PAD_KEY_INVALID;
+        ImGui::PushID(static_cast<int>(slot));
+        if (slot > 0) {
+            ImGui::SameLine();
+            if (!bound && !expanded) {
+                if (ImGui::SmallButton("+")) {
+                    expanded = true;
+                    BeginRebind(kind, target, label.c_str(), slot);
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add another key; pressing either one works");
+                ImGui::PopID();
+                break;
+            }
+            ImGui::TextUnformatted("or");
+            ImGui::SameLine();
+        }
+        const char* name = slot > 0 && !bound ? "None" : KeyBindingName(scancodes[slot]);
+        const std::string caption = std::string(name) + "##key";
+        if (ImGui::Button(caption.c_str(), ImVec2(bindingWidth, 0.0f))) BeginRebind(kind, target, label.c_str(), slot);
+        ImGui::PopID();
     }
 }
 
@@ -646,26 +699,54 @@ void DrawKeyboardSettings(uint32_t port) {
     ImGui::TextUnformatted("Default: WASD to steer, mouse left to accelerate, Space to brake.");
     ImGui::PopTextWrapPos();
     if (!ImGui::CollapsingHeader("Customize keys")) return;
+    // Rows showing the extra-key button before a key is bound; a stale "+" shouldn't follow a port switch.
+    if (g_keyRowExpandedPort != static_cast<int>(port)) {
+        g_keyRowExpandedPort = static_cast<int>(port);
+        g_keyRowExpanded.fill(false);
+    }
     ImGui::Indent();
     if (ImGui::Button("Reset to WASD + mouse")) ApplyKeyboardPreset(port);
-    uint32_t count = 0;
-    auto* buttons = PADGetKeyButtonBindings(port, &count);
+
+    std::array<PADKeyButtonBinding*, PAD_KEY_BINDING_SLOTS> buttons{};
+    std::array<PADKeyAxisBinding*, PAD_KEY_BINDING_SLOTS> axes{};
+    uint32_t count = 0, axisCount = 0;
+    for (uint32_t slot = 0; slot < PAD_KEY_BINDING_SLOTS; ++slot) {
+        buttons[slot] = PADGetKeyButtonBindingsSlot(port, slot, &count);
+        axes[slot] = PADGetKeyAxisBindingsSlot(port, slot, &axisCount);
+    }
+    const bool haveButtons = std::all_of(buttons.begin(), buttons.end(), [](auto* p) { return p != nullptr; });
+    const bool haveAxes = std::all_of(axes.begin(), axes.end(), [](auto* p) { return p != nullptr; });
+
+    std::vector<std::string> axisLabels;
+    float labelWidth = 0.0f;
+    for (uint32_t i = 0; haveButtons && i < count; ++i)
+        labelWidth = std::max(labelWidth, ImGui::CalcTextSize(PADGetButtonName(buttons[0][i].padButton)).x);
+    for (uint32_t i = 0; haveAxes && i < axisCount; ++i) {
+        const char* direction = PADGetAxisDirectionLabel(axes[0][i].padAxis);
+        axisLabels.push_back(std::string(PADGetAxisName(axes[0][i].padAxis)) + " " +
+                             (direction != nullptr ? direction : ""));
+        labelWidth = std::max(labelWidth, ImGui::CalcTextSize(axisLabels.back().c_str()).x);
+    }
+    const float bindingX = ImGui::GetCursorPosX() + labelWidth + ImGui::GetStyle().ItemSpacing.x * 2.0f;
+    const float bindingWidth = ImGui::CalcTextSize("Keypad Enter").x + ImGui::GetStyle().FramePadding.x * 4.0f;
+
+    // Slots hold the same controls in the same order, so row i pairs up across slots.
     ImGui::SeparatorText("Buttons");
-    for (uint32_t i = 0; buttons != nullptr && i < count; ++i) {
+    for (uint32_t i = 0; haveButtons && i < count; ++i) {
+        std::array<int32_t, PAD_KEY_BINDING_SLOTS> scancodes{};
+        for (uint32_t slot = 0; slot < PAD_KEY_BINDING_SLOTS; ++slot) scancodes[slot] = buttons[slot][i].scancode;
         ImGui::PushID(static_cast<int>(i));
-        DrawKeyBinding(PADGetButtonName(buttons[i].padButton), buttons[i].scancode, RebindKind::KeyboardButton,
-                       buttons[i].padButton);
+        DrawKeyBindingRow(PADGetButtonName(buttons[0][i].padButton), RebindKind::KeyboardButton,
+                          buttons[0][i].padButton, scancodes, g_keyRowExpanded[i], bindingX, bindingWidth);
         ImGui::PopID();
     }
     ImGui::SeparatorText("Sticks and triggers");
-    uint32_t axisCount = 0;
-    auto* axes = PADGetKeyAxisBindings(port, &axisCount);
-    for (uint32_t i = 0; axes != nullptr && i < axisCount; ++i) {
-        ImGui::PushID(static_cast<int>(count + i));
-        const char* direction = PADGetAxisDirectionLabel(axes[i].padAxis);
-        const std::string label = std::string(PADGetAxisName(axes[i].padAxis)) + " " +
-                                  (direction != nullptr ? direction : "");
-        DrawKeyBinding(label.c_str(), axes[i].scancode, RebindKind::KeyboardAxis, axes[i].padAxis);
+    for (uint32_t i = 0; haveAxes && i < axisCount; ++i) {
+        std::array<int32_t, PAD_KEY_BINDING_SLOTS> scancodes{};
+        for (uint32_t slot = 0; slot < PAD_KEY_BINDING_SLOTS; ++slot) scancodes[slot] = axes[slot][i].scancode;
+        ImGui::PushID(static_cast<int>(PAD_BUTTON_COUNT + i));
+        DrawKeyBindingRow(axisLabels[i], RebindKind::KeyboardAxis, axes[0][i].padAxis, scancodes,
+                          g_keyRowExpanded[PAD_BUTTON_COUNT + i], bindingX, bindingWidth);
         ImGui::PopID();
     }
     ImGui::Unindent();
@@ -956,7 +1037,7 @@ void DrawGamepadMapping(uint32_t port) {
                 ImGui::SameLine();
                 if (ImGui::SmallButton("+")) {
                     altRowExpanded[i] = true;
-                    BeginRebind(RebindKind::Controller, kControllerButtons[i].padButton, kControllerButtons[i].label, true);
+                    BeginRebind(RebindKind::Controller, kControllerButtons[i].padButton, kControllerButtons[i].label, 1);
                 }
                 if (ImGui::IsItemHovered()) {
                     ImGui::SetTooltip("Add a second binding; pressing either one works");
@@ -969,7 +1050,7 @@ void DrawGamepadMapping(uint32_t port) {
                 const char* altLabel = altBound ? NativeButtonForValue(altIt->nativeButton).label : "None";
                 const std::string altCaption = std::string(altLabel) + "##alt";
                 if (ImGui::Button(altCaption.c_str(), ImVec2(bindingWidth, 0.0f))) {
-                    BeginRebind(RebindKind::Controller, kControllerButtons[i].padButton, kControllerButtons[i].label, true);
+                    BeginRebind(RebindKind::Controller, kControllerButtons[i].padButton, kControllerButtons[i].label, 1);
                 }
                 drawThreshold(altIt, true);
                 ImGui::EndGroup();

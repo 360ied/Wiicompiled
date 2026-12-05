@@ -1,4 +1,4 @@
 [submodule "aurora-main"]
 	path = aurora-main
-	url = https://github.com/patchzyy/aurora-wiicompiled.git
+	url = https://github.com/360ied/aurora-wiicompiled.git
 	branch = main
