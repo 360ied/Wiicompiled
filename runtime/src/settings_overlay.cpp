@@ -496,6 +496,26 @@ void BeginRebind(RebindKind kind, uint16_t target, const char* label, uint32_t s
     }
 }
 
+// A key bound to one slot leaves the control's other slots, so a row never lists it twice.
+void ClearDuplicateKey(const RebindState& capture, int32_t scancode) {
+    if (scancode == PAD_KEY_INVALID) return;
+    for (uint32_t slot = 0; slot < PAD_KEY_BINDING_SLOTS; ++slot) {
+        if (slot == capture.slot) continue;
+        uint32_t count = 0;
+        if (capture.kind == RebindKind::KeyboardButton) {
+            const auto* buttons = PADGetKeyButtonBindingsSlot(capture.port, slot, &count);
+            for (uint32_t i = 0; buttons != nullptr && i < count; ++i)
+                if (buttons[i].padButton == capture.target && buttons[i].scancode == scancode)
+                    PADSetKeyButtonBindingSlot(capture.port, slot, {PAD_KEY_INVALID, capture.target});
+        } else {
+            const auto* axes = PADGetKeyAxisBindingsSlot(capture.port, slot, &count);
+            for (uint32_t i = 0; axes != nullptr && i < count; ++i)
+                if (axes[i].padAxis == capture.target && axes[i].scancode == scancode)
+                    PADSetKeyAxisBindingSlot(capture.port, slot, {PAD_KEY_INVALID, capture.target, 1});
+        }
+    }
+}
+
 void CompleteRebind(uint32_t value) {
     const auto& capture = g_rebind;
     if (capture.kind == RebindKind::Controller) {
@@ -526,8 +546,10 @@ void CompleteRebind(uint32_t value) {
         g_rebind.active = false;
         return;
     } else if (capture.kind == RebindKind::KeyboardButton) {
+        ClearDuplicateKey(capture, static_cast<int32_t>(value));
         PADSetKeyButtonBindingSlot(capture.port, capture.slot, {static_cast<int32_t>(value), capture.target});
     } else {
+        ClearDuplicateKey(capture, static_cast<int32_t>(value));
         PADSetKeyAxisBindingSlot(capture.port, capture.slot, {static_cast<int32_t>(value), capture.target, 1});
     }
     PADSerializeMappings();
@@ -687,8 +709,7 @@ void DrawKeyBindingRow(const std::string& label, RebindKind kind, uint16_t targe
             ImGui::TextUnformatted("or");
             ImGui::SameLine();
         }
-        const char* name = slot > 0 && !bound ? "None" : KeyBindingName(scancodes[slot]);
-        const std::string caption = std::string(name) + "##key";
+        const std::string caption = std::string(KeyBindingName(scancodes[slot])) + "##key";
         if (ImGui::Button(caption.c_str(), ImVec2(bindingWidth, 0.0f))) BeginRebind(kind, target, label.c_str(), slot);
         ImGui::PopID();
     }
